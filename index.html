@@ -1,0 +1,679 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Hybrid LLM Gateway</title>
+<style>
+  :root {
+    --bg: #0a0c10;
+    --panel: #10141b;
+    --panel-2: #141922;
+    --border: #1f2530;
+    --border-hover: #323b4a;
+    --text: #e9ecf1;
+    --muted: #6b7684;
+    --accent: #8b5cf6;
+    --teal: #2dd4bf;
+    --violet: #8b5cf6;
+    --bubble-user: #8b5cf6;
+    --bubble-ai: #171b24;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: -apple-system, Segoe UI, Roboto, Arial, sans-serif;
+    background: var(--bg);
+    color: var(--text);
+  }
+  .mono { font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace; }
+
+  /* ---- auth screen ---- */
+  #authScreen {
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background:
+      radial-gradient(circle at 1px 1px, rgba(255,255,255,0.035) 1px, transparent 0) 0 0/28px 28px,
+      var(--bg);
+  }
+  .auth-card {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    padding: 32px;
+    width: 320px;
+  }
+  .auth-card h2 { margin: 0 0 4px; font-size: 18px; }
+  .auth-card p.sub { color: var(--muted); font-size: 13px; margin: 0 0 20px; }
+  .auth-tabs { display: flex; gap: 6px; margin-bottom: 20px; }
+  .auth-tab {
+    flex: 1; text-align: center; padding: 8px; border-radius: 8px;
+    font-size: 13px; cursor: pointer; color: var(--muted); border: 1px solid var(--border);
+  }
+  .auth-tab.active { background: var(--accent); color: white; border-color: var(--accent); }
+  .auth-card input {
+    width: 100%; background: var(--bg); border: 1px solid var(--border); color: var(--text);
+    padding: 11px 12px; border-radius: 9px; font-size: 14px; margin-bottom: 10px; outline: none;
+  }
+  .auth-card input:focus { border-color: var(--accent); }
+  .auth-card button.submit {
+    width: 100%; background: var(--accent); color: white; border: none;
+    padding: 11px; border-radius: 9px; font-size: 14px; cursor: pointer; margin-top: 4px;
+  }
+  .auth-card button.submit:disabled { opacity: 0.5; cursor: not-allowed; }
+  #authError { color: #ef4565; font-size: 12.5px; margin-top: 10px; min-height: 16px; }
+  #otpError { color: #ef4565; font-size: 12.5px; margin-top: 10px; min-height: 16px; }
+
+  /* ---- app shell ---- */
+  #appScreen { height: 100vh; display: none; }
+  .shell { display: flex; height: 100%; }
+
+  /* ---- sidebar ---- */
+  .sidebar {
+    width: 264px;
+    flex-shrink: 0;
+    background: var(--panel);
+    border-right: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+  }
+  .sidebar-top { padding: 16px 14px 12px; }
+  .brand { display: flex; align-items: center; gap: 8px; margin-bottom: 14px; padding: 0 2px; }
+  .pulse-dot {
+    width: 7px; height: 7px; border-radius: 50%; background: var(--teal);
+    box-shadow: 0 0 0 0 rgba(45,212,191,0.6); animation: pulse 2s infinite; flex-shrink: 0;
+  }
+  @keyframes pulse {
+    0% { box-shadow: 0 0 0 0 rgba(45,212,191,0.55); }
+    70% { box-shadow: 0 0 0 7px rgba(45,212,191,0); }
+    100% { box-shadow: 0 0 0 0 rgba(45,212,191,0); }
+  }
+  .brand span { font-size: 13.5px; font-weight: 600; }
+  #newChatBtn {
+    width: 100%; display: flex; align-items: center; justify-content: center; gap: 6px;
+    background: var(--accent); color: white; border: none; padding: 10px; border-radius: 9px;
+    font-size: 13.5px; cursor: pointer; font-weight: 500;
+  }
+  #newChatBtn:hover { filter: brightness(1.08); }
+
+  .conv-list { flex: 1; overflow-y: auto; padding: 6px 10px; }
+  .conv-item {
+    display: flex; align-items: center; gap: 8px; padding: 9px 10px; border-radius: 8px;
+    cursor: pointer; margin-bottom: 2px; color: var(--text); position: relative;
+  }
+  .conv-item:hover { background: var(--panel-2); }
+  .conv-item.active { background: rgba(139,92,246,0.14); }
+  .conv-item.active .conv-title { color: var(--text); }
+  .conv-title {
+    flex: 1; font-size: 13px; color: #c7cbd3; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .conv-del {
+    opacity: 0; background: none; border: none; color: var(--muted); cursor: pointer;
+    font-size: 15px; padding: 2px 6px; border-radius: 4px; line-height: 1;
+  }
+  .conv-item:hover .conv-del, .conv-item.menu-open .conv-del { opacity: 1; }
+  .conv-del:hover { color: var(--text); background: rgba(255,255,255,0.06); }
+  .conv-star { color: var(--teal); font-size: 11px; flex-shrink: 0; }
+  .conv-empty { color: var(--muted); font-size: 12.5px; padding: 14px 10px; text-align: center; }
+
+  .conv-menu {
+    position: absolute; top: 100%; right: 6px; z-index: 20;
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 10px;
+    padding: 5px; min-width: 160px; box-shadow: 0 8px 24px rgba(0,0,0,0.4);
+  }
+  .conv-menu button {
+    width: 100%; display: flex; align-items: center; gap: 9px; background: none; border: none;
+    color: var(--text); font-size: 13px; padding: 8px 9px; border-radius: 7px; cursor: pointer; text-align: left;
+  }
+  .conv-menu button:hover { background: rgba(255,255,255,0.06); }
+  .conv-menu button.danger { color: #ef4565; }
+  .conv-menu .icon { width: 14px; text-align: center; opacity: 0.85; }
+
+  .sidebar-bottom {
+    border-top: 1px solid var(--border); padding: 12px 14px; display: flex; align-items: center; gap: 8px;
+  }
+  .avatar {
+    width: 26px; height: 26px; border-radius: 50%; background: var(--violet); color: white;
+    display: flex; align-items: center; justify-content: center; font-size: 12px; font-weight: 600; flex-shrink: 0;
+  }
+  .user-email {
+    flex: 1; font-size: 12px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .icon-btn {
+    background: none; border: none; color: var(--muted); cursor: pointer; font-size: 12px;
+    padding: 4px 6px; border-radius: 6px;
+  }
+  .icon-btn:hover { color: var(--text); background: var(--panel-2); }
+
+  /* ---- main pane ---- */
+  .main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .topbar {
+    padding: 12px 22px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; gap: 10px;
+  }
+  #status { font-size: 12px; color: var(--muted); }
+  .hdr-btn {
+    background: var(--panel); color: var(--muted); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 12px; font-size: 13px; cursor: pointer; text-decoration: none;
+  }
+  .hdr-btn:hover { color: var(--text); border-color: var(--border-hover); }
+
+  #chat {
+    flex: 1; overflow-y: auto; padding: 28px; display: flex; flex-direction: column; gap: 12px;
+    max-width: 760px; margin: 0 auto; width: 100%;
+  }
+  .empty-state {
+    flex: 1; display: flex; align-items: center; justify-content: center;
+    color: var(--muted); font-size: 14px; text-align: center;
+  }
+  .msg {
+    max-width: 75%; padding: 10px 14px; border-radius: 14px; line-height: 1.45; font-size: 14px; white-space: pre-wrap;
+  }
+  .user { align-self: flex-end; background: var(--bubble-user); color: white; border-bottom-right-radius: 4px; }
+  .ai { align-self: flex-start; background: var(--bubble-ai); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+  .ai.loading { color: var(--muted); font-style: italic; }
+
+  form#chatForm { display: flex; gap: 10px; padding: 16px 28px 22px; max-width: 760px; margin: 0 auto; width: 100%; }
+  form#chatForm input {
+    flex: 1; background: var(--panel); border: 1px solid var(--border); color: var(--text);
+    padding: 13px 16px; border-radius: 11px; font-size: 14px; outline: none;
+  }
+  form#chatForm input:focus { border-color: var(--accent); }
+  #sendBtn {
+    background: var(--accent); color: white; border: none; padding: 0 22px; border-radius: 11px;
+    font-size: 14px; cursor: pointer;
+  }
+  #sendBtn:disabled { opacity: 0.5; cursor: not-allowed; }
+
+  select#provider {
+    background: var(--panel); color: var(--text); border: 1px solid var(--border);
+    border-radius: 8px; padding: 6px 10px; font-size: 13px; margin-left: auto;
+  }
+</style>
+</head>
+<body>
+
+<!-- ===== Login / Signup screen ===== -->
+<div id="authScreen">
+  <div class="auth-card">
+    <a href="landing.html" style="display:inline-block; color: var(--muted); font-size: 12px; text-decoration:none; margin-bottom: 14px;">&larr; back to home</a>
+    <h2>Hybrid LLM Gateway</h2>
+    <p class="sub">Sign in to start chatting.</p>
+    <div class="auth-tabs">
+      <div class="auth-tab active" id="tabLogin">Log in</div>
+      <div class="auth-tab" id="tabRegister">Sign up</div>
+    </div>
+    <form id="authForm">
+      <input id="authUsername" type="text" placeholder="Username" autocomplete="nickname" style="display:none;" minlength="3" />
+      <input id="authEmail" type="email" placeholder="Email" autocomplete="username" required />
+      <input id="authPassword" type="password" placeholder="Password" autocomplete="current-password" required minlength="8" />
+      <div id="pwdHint" style="display:none; color: var(--muted); font-size: 11.5px; margin: -6px 0 10px;">At least 8 characters, with a letter and a number.</div>
+      <button class="submit" id="authSubmit" type="submit">Log in</button>
+    </form>
+    <div id="authError"></div>
+
+    <form id="otpForm" style="display:none;">
+      <p class="sub" style="margin-bottom: 14px;">Enter the 6-digit code we sent to <span id="otpEmailLabel" style="color: var(--text);"></span>.</p>
+      <input id="otpInput" type="text" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="123456"
+             style="letter-spacing: 6px; text-align: center; font-size: 18px;" autocomplete="one-time-code" required />
+      <button class="submit" id="otpSubmit" type="submit">Verify email</button>
+      <button type="button" id="otpResend" style="width:100%; background:none; border:none; color: var(--muted); font-size: 12.5px; padding: 10px 0 0; cursor: pointer;">Resend code</button>
+    </form>
+    <div id="otpError"></div>
+  </div>
+</div>
+
+<!-- ===== Main app ===== -->
+<div id="appScreen">
+  <div class="shell">
+    <aside class="sidebar">
+      <div class="sidebar-top">
+        <div class="brand"><span class="pulse-dot"></span><span>Hybrid LLM Gateway</span></div>
+        <button id="newChatBtn" type="button">+ New chat</button>
+      </div>
+      <div class="conv-list" id="convList"></div>
+      <div class="sidebar-bottom">
+        <div class="avatar" id="userAvatar">?</div>
+        <div class="user-email" id="userEmail"></div>
+        <a href="analytics.html" class="icon-btn" title="Analytics">Analytics</a>
+        <button class="icon-btn" id="logoutBtn" type="button" title="Log out">Logout</button>
+      </div>
+    </aside>
+
+    <div class="main">
+      <div class="topbar">
+        <span id="status">checking backend...</span>
+        <select id="provider">
+          <option value="auto" selected>Auto (smart router)</option>
+          <option value="gemini">Gemini</option>
+          <option value="groq">Groq (Llama)</option>
+        </select>
+      </div>
+      <div id="chat"></div>
+      <form id="chatForm">
+        <input id="input" type="text" placeholder="Type a message..." autocomplete="off" />
+        <button id="sendBtn" type="submit">Send</button>
+      </form>
+    </div>
+  </div>
+</div>
+
+<script>
+  const API_URL = "http://127.0.0.1:8000";
+  const PROVIDER_COLORS = { gemini: "#2dd4bf", groq: "#8b5cf6" };
+
+  const authScreen = document.getElementById("authScreen");
+  const appScreen = document.getElementById("appScreen");
+  const authForm = document.getElementById("authForm");
+  const authEmail = document.getElementById("authEmail");
+  const authPassword = document.getElementById("authPassword");
+  const authSubmit = document.getElementById("authSubmit");
+  const authError = document.getElementById("authError");
+  const tabLogin = document.getElementById("tabLogin");
+  const tabRegister = document.getElementById("tabRegister");
+
+  const otpForm = document.getElementById("otpForm");
+  const otpInput = document.getElementById("otpInput");
+  const otpSubmit = document.getElementById("otpSubmit");
+  const otpResend = document.getElementById("otpResend");
+  const otpError = document.getElementById("otpError");
+  const otpEmailLabel = document.getElementById("otpEmailLabel");
+  let pendingVerificationEmail = null;
+
+  const chat = document.getElementById("chat");
+  const form = document.getElementById("chatForm");
+  const input = document.getElementById("input");
+  const sendBtn = document.getElementById("sendBtn");
+  const status = document.getElementById("status");
+  const providerSelect = document.getElementById("provider");
+  const convList = document.getElementById("convList");
+  const userAvatar = document.getElementById("userAvatar");
+  const userEmail = document.getElementById("userEmail");
+
+  let authToken = localStorage.getItem("gateway_token");
+  let authMode = "login";
+  let currentConversationId = null;
+
+  function authHeaders() {
+    return { "Content-Type": "application/json", "Authorization": "Bearer " + authToken };
+  }
+
+  function decodeTokenPayload(token) {
+    try { return JSON.parse(atob(token.split(".")[1])); } catch { return {}; }
+  }
+
+  function showApp() {
+    authScreen.style.display = "none";
+    appScreen.style.display = "block";
+    const payload = decodeTokenPayload(authToken);
+    const displayName = payload.username || payload.email || "?";
+    userEmail.textContent = displayName;
+    userAvatar.textContent = displayName[0].toUpperCase();
+    checkHealth();
+    loadConversations();
+  }
+
+  function showAuth(message) {
+    localStorage.removeItem("gateway_token");
+    authToken = null;
+    appScreen.style.display = "none";
+    authScreen.style.display = "flex";
+    authForm.style.display = "block";
+    otpForm.style.display = "none";
+    otpError.textContent = "";
+    if (message) authError.textContent = message;
+  }
+
+  function showOtpScreen(email) {
+    pendingVerificationEmail = email;
+    otpEmailLabel.textContent = email;
+    authForm.style.display = "none";
+    otpForm.style.display = "block";
+    authError.textContent = "";
+    otpError.textContent = "";
+    otpInput.value = "";
+    otpInput.focus();
+  }
+
+  const pwdHint = document.getElementById("pwdHint");
+
+  tabLogin.addEventListener("click", () => {
+    authMode = "login"; tabLogin.classList.add("active"); tabRegister.classList.remove("active");
+    authSubmit.textContent = "Log in"; authError.textContent = "";
+    document.getElementById("authUsername").style.display = "none";
+    pwdHint.style.display = "none";
+  });
+  tabRegister.addEventListener("click", () => {
+    authMode = "register"; tabRegister.classList.add("active"); tabLogin.classList.remove("active");
+    authSubmit.textContent = "Sign up"; authError.textContent = "";
+    document.getElementById("authUsername").style.display = "block";
+    pwdHint.style.display = "block";
+  });
+
+  function clientSideAuthError() {
+    const email = authEmail.value.trim();
+    const emailOk = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email);
+    if (!emailOk) return "Please enter a valid email address.";
+    if (authMode === "register") {
+      const pwd = authPassword.value;
+      if (pwd.length < 8) return "Password must be at least 8 characters.";
+      if (!/[A-Za-z]/.test(pwd) || !/[0-9]/.test(pwd)) return "Password must contain at least one letter and one number.";
+      const uname = document.getElementById("authUsername").value.trim();
+      if (uname && uname.length < 3) return "Username must be at least 3 characters.";
+    }
+    return null;
+  }
+
+  authForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    authError.textContent = "";
+    const clientError = clientSideAuthError();
+    if (clientError) { authError.textContent = clientError; return; }
+    authSubmit.disabled = true;
+    try {
+      const res = await fetch(API_URL + "/auth/" + (authMode === "login" ? "login" : "register"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          email: authEmail.value.trim(),
+          password: authPassword.value,
+          username: document.getElementById("authUsername").value.trim(),
+        }),
+      });
+      const data = await res.json();
+      if (data.requires_verification) { showOtpScreen(data.email); }
+      else if (data.error) authError.textContent = data.error;
+      else if (data.token) { localStorage.setItem("gateway_token", data.token); authToken = data.token; showApp(); }
+      else authError.textContent = "Something went wrong. Try again.";
+    } catch (err) {
+      authError.textContent = "Could not reach the backend. Is uvicorn running?";
+    } finally { authSubmit.disabled = false; }
+  });
+
+  otpForm.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    otpError.textContent = "";
+    const code = otpInput.value.trim();
+    if (!/^\d{6}$/.test(code)) { otpError.textContent = "Enter the 6-digit code."; return; }
+    otpSubmit.disabled = true;
+    try {
+      const res = await fetch(API_URL + "/auth/verify-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: pendingVerificationEmail, otp: code }),
+      });
+      const data = await res.json();
+      if (data.error) otpError.textContent = data.error;
+      else if (data.token) { localStorage.setItem("gateway_token", data.token); authToken = data.token; showApp(); }
+      else otpError.textContent = "Something went wrong. Try again.";
+    } catch (err) {
+      otpError.textContent = "Could not reach the backend. Is uvicorn running?";
+    } finally { otpSubmit.disabled = false; }
+  });
+
+  otpResend.addEventListener("click", async () => {
+    otpError.textContent = "";
+    otpResend.disabled = true;
+    otpResend.textContent = "Sending...";
+    try {
+      const res = await fetch(API_URL + "/auth/resend-otp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ email: pendingVerificationEmail }),
+      });
+      const data = await res.json();
+      if (data.error) {
+        otpError.textContent = data.error;
+      } else {
+        otpError.style.color = "var(--teal)";
+        otpError.textContent = "New code sent.";
+      }
+    } catch (err) {
+      otpError.textContent = "Could not reach the backend. Is uvicorn running?";
+    } finally {
+      otpResend.disabled = false;
+      otpResend.textContent = "Resend code";
+      setTimeout(() => { otpError.style.color = "#ef4565"; }, 4000);
+    }
+  });
+
+  document.getElementById("logoutBtn").addEventListener("click", () => { showAuth(); });
+
+  // ---- conversation sidebar ----
+  function relativeTime(iso) {
+    const diffMs = Date.now() - new Date(iso).getTime();
+    const mins = Math.floor(diffMs / 60000);
+    if (mins < 1) return "just now";
+    if (mins < 60) return mins + "m ago";
+    const hrs = Math.floor(mins / 60);
+    if (hrs < 24) return hrs + "h ago";
+    const days = Math.floor(hrs / 24);
+    return days + "d ago";
+  }
+
+  async function loadConversations(selectFirst = true) {
+    const res = await fetch(API_URL + "/conversations", { headers: authHeaders() });
+    if (res.status === 401) { showAuth("Session expired, please log in again."); return; }
+    const data = await res.json();
+    const conversations = data.conversations || [];
+
+    convList.innerHTML = "";
+    if (conversations.length === 0) {
+      convList.innerHTML = '<div class="conv-empty">No conversations yet.<br>Send a message to start one.</div>';
+      if (selectFirst) { currentConversationId = null; chat.innerHTML = emptyStateHtml(); }
+      return;
+    }
+
+    conversations.forEach(conv => {
+      const item = document.createElement("div");
+      item.className = "conv-item" + (conv.id === currentConversationId ? " active" : "");
+      item.innerHTML = `
+        ${conv.pinned ? '<span class="conv-star">&#9733;</span>' : ''}
+        <span class="conv-title"></span>
+        <button class="conv-del" title="More">&#8942;</button>
+      `;
+      item.querySelector(".conv-title").textContent = conv.title;
+
+      item.addEventListener("click", (e) => {
+        if (e.target.closest(".conv-del") || e.target.closest(".conv-menu")) return;
+        selectConversation(conv.id);
+      });
+
+      item.querySelector(".conv-del").addEventListener("click", (e) => {
+        e.stopPropagation();
+        closeAllMenus();
+        openConvMenu(item, conv);
+      });
+
+      convList.appendChild(item);
+    });
+
+    if (selectFirst && currentConversationId === null) {
+      selectConversation(conversations[0].id);
+    }
+  }
+
+  function closeAllMenus() {
+    document.querySelectorAll(".conv-menu").forEach(m => m.remove());
+    document.querySelectorAll(".conv-item.menu-open").forEach(i => i.classList.remove("menu-open"));
+  }
+  document.addEventListener("click", closeAllMenus);
+
+  function openConvMenu(item, conv) {
+    item.classList.add("menu-open");
+    const menu = document.createElement("div");
+    menu.className = "conv-menu";
+    menu.innerHTML = `
+      <button data-action="pin"><span class="icon">&#9733;</span>${conv.pinned ? "Unstar" : "Star"}</button>
+      <button data-action="rename"><span class="icon">&#9998;</span>Rename</button>
+      <button data-action="download"><span class="icon">&#8615;</span>Download</button>
+      <button data-action="share"><span class="icon">&#8631;</span>Share</button>
+      <button data-action="delete" class="danger"><span class="icon">&#128465;</span>Delete</button>
+    `;
+    menu.addEventListener("click", (e) => e.stopPropagation());
+    item.appendChild(menu);
+
+    menu.querySelector('[data-action="pin"]').addEventListener("click", async () => {
+      await fetch(API_URL + "/conversations/" + conv.id, {
+        method: "PUT", headers: authHeaders(), body: JSON.stringify({ pinned: !conv.pinned }),
+      });
+      closeAllMenus();
+      loadConversations(false);
+    });
+
+    menu.querySelector('[data-action="rename"]').addEventListener("click", async () => {
+      const newTitle = prompt("Rename conversation:", conv.title);
+      closeAllMenus();
+      if (!newTitle || !newTitle.trim()) return;
+      await fetch(API_URL + "/conversations/" + conv.id, {
+        method: "PUT", headers: authHeaders(), body: JSON.stringify({ title: newTitle.trim() }),
+      });
+      loadConversations(false);
+    });
+
+    menu.querySelector('[data-action="download"]').addEventListener("click", async () => {
+      closeAllMenus();
+      const text = await conversationAsText(conv.id, conv.title);
+      const blob = new Blob([text], { type: "text/plain" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = conv.title.replace(/[^a-z0-9]+/gi, "_").slice(0, 40) + ".txt";
+      a.click();
+      URL.revokeObjectURL(url);
+    });
+
+    menu.querySelector('[data-action="share"]').addEventListener("click", async () => {
+      closeAllMenus();
+      const text = await conversationAsText(conv.id, conv.title);
+      try {
+        await navigator.clipboard.writeText(text);
+        alert("Conversation copied to clipboard — paste it anywhere to share it.");
+      } catch {
+        alert("Couldn't access the clipboard. You can use Download instead.");
+      }
+    });
+
+    menu.querySelector('[data-action="delete"]').addEventListener("click", async () => {
+      closeAllMenus();
+      if (!confirm("Delete this conversation?")) return;
+      await fetch(API_URL + "/conversations/" + conv.id, { method: "DELETE", headers: authHeaders() });
+      if (currentConversationId === conv.id) { currentConversationId = null; chat.innerHTML = emptyStateHtml(); }
+      loadConversations(false);
+    });
+  }
+
+  async function conversationAsText(id, title) {
+    const res = await fetch(API_URL + "/conversations/" + id + "/messages", { headers: authHeaders() });
+    const data = await res.json();
+    const lines = [title, "=".repeat(title.length), ""];
+    (data.messages || []).forEach(m => {
+      const label = m.role === "user" ? "You" : (m.provider || "AI").toUpperCase();
+      lines.push(`${label}: ${m.content}`, "");
+    });
+    return lines.join("\n");
+  }
+
+  function emptyStateHtml() {
+    return '<div class="empty-state">Start a new conversation by typing a message below.</div>';
+  }
+
+  async function selectConversation(id) {
+    currentConversationId = id;
+    document.querySelectorAll(".conv-item").forEach(el => el.classList.remove("active"));
+    loadConversations(false); // refresh active-highlight without re-selecting
+    const res = await fetch(API_URL + "/conversations/" + id + "/messages", { headers: authHeaders() });
+    if (res.status === 401) { showAuth("Session expired, please log in again."); return; }
+    const data = await res.json();
+    chat.innerHTML = "";
+    (data.messages || []).forEach(msg => {
+      if (msg.role === "user") addMessage(msg.content, "user");
+      else addAiReply(msg.provider, msg.content);
+    });
+    if ((data.messages || []).length === 0) chat.innerHTML = emptyStateHtml();
+  }
+
+  document.getElementById("newChatBtn").addEventListener("click", () => {
+    currentConversationId = null;
+    chat.innerHTML = emptyStateHtml();
+    document.querySelectorAll(".conv-item").forEach(el => el.classList.remove("active"));
+    input.focus();
+  });
+
+  // ---- chat rendering ----
+  function addMessage(text, who) {
+    const div = document.createElement("div");
+    div.className = "msg " + who;
+    div.textContent = text;
+    chat.appendChild(div);
+    chat.scrollTop = chat.scrollHeight;
+    return div;
+  }
+
+  function addAiReply(providerLabel, text) {
+    const div = document.createElement("div");
+    div.className = "msg ai";
+    if (providerLabel) {
+      const tag = document.createElement("span");
+      tag.textContent = providerLabel;
+      tag.style.color = PROVIDER_COLORS[providerLabel] || "var(--muted)";
+      tag.style.fontFamily = "monospace"; tag.style.fontSize = "11px"; tag.style.fontWeight = "700";
+      tag.style.textTransform = "uppercase"; tag.style.letterSpacing = "0.06em";
+      tag.style.display = "block"; tag.style.marginBottom = "4px";
+      div.appendChild(tag);
+    }
+    div.appendChild(document.createTextNode(text));
+    chat.appendChild(div);
+    chat.scrollTop = chat.scrollHeight;
+  }
+
+  function checkHealth() {
+    fetch(API_URL + "/health").then(r => r.json()).then(data => {
+      status.textContent = data.gemini_key_loaded ? "backend connected" : "backend up, no API key";
+    }).catch(() => { status.textContent = "backend not reachable"; });
+  }
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const message = input.value.trim();
+    if (!message) return;
+
+    if (chat.querySelector(".empty-state")) chat.innerHTML = "";
+    addMessage(message, "user");
+    input.value = "";
+    sendBtn.disabled = true;
+    const loadingBubble = addMessage("Thinking...", "ai loading");
+
+    try {
+      const res = await fetch(API_URL + "/chat", {
+        method: "POST",
+        headers: authHeaders(),
+        body: JSON.stringify({ message, provider: providerSelect.value, conversation_id: currentConversationId }),
+      });
+      if (res.status === 401) { loadingBubble.remove(); showAuth("Session expired, please log in again."); return; }
+      const data = await res.json();
+      loadingBubble.remove();
+      addAiReply(data.provider, data.reply || data.error || "No response from server.");
+      if (data.routing_reason) addMessage("router: " + data.routing_reason, "ai loading");
+      if (data.conversation_id) {
+        const wasNew = currentConversationId === null;
+        currentConversationId = data.conversation_id;
+        if (wasNew || data.is_new_conversation) loadConversations(false);
+      }
+    } catch (err) {
+      loadingBubble.remove();
+      addMessage("Could not reach the backend. Is uvicorn still running?", "ai");
+    } finally {
+      sendBtn.disabled = false;
+      input.focus();
+    }
+  });
+
+  // ---- boot ----
+  if (authToken) showApp(); else showAuth();
+</script>
+
+</body>
+</html>

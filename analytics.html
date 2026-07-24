@@ -1,0 +1,338 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<title>Analytics — Hybrid LLM Gateway</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4/dist/chart.umd.min.js"></script>
+<style>
+  :root {
+    --bg: #0a0c10;
+    --panel: #10141b;
+    --border: #1f2530;
+    --border-hover: #323b4a;
+    --text: #e9ecf1;
+    --muted: #6b7684;
+    --teal: #2dd4bf;    /* Gemini */
+    --violet: #8b5cf6;  /* Groq */
+    --amber: #f5a623;   /* cost / money, the one signature color */
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; }
+  body {
+    margin: 0;
+    font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    background:
+      radial-gradient(circle at 1px 1px, rgba(255,255,255,0.035) 1px, transparent 0) 0 0/28px 28px,
+      var(--bg);
+    color: var(--text);
+    padding: 28px 32px 60px;
+  }
+  .mono {
+    font-family: "SFMono-Regular", Consolas, "Liberation Mono", Menlo, monospace;
+  }
+
+  /* ---- header ---- */
+  .topbar { display: flex; align-items: center; gap: 14px; margin-bottom: 4px; }
+  a.back {
+    color: var(--muted);
+    text-decoration: none;
+    font-size: 12px;
+    border: 1px solid var(--border);
+    padding: 6px 12px;
+    border-radius: 7px;
+    transition: border-color 0.15s, color 0.15s;
+  }
+  a.back:hover { color: var(--text); border-color: var(--border-hover); }
+
+  .eyebrow {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    font-size: 11px;
+    letter-spacing: 0.12em;
+    color: var(--muted);
+    text-transform: uppercase;
+    margin: 22px 0 6px;
+  }
+  .pulse-dot {
+    width: 7px; height: 7px; border-radius: 50%;
+    background: var(--teal);
+    box-shadow: 0 0 0 0 rgba(45,212,191,0.6);
+    animation: pulse 2s infinite;
+  }
+  @keyframes pulse {
+    0%   { box-shadow: 0 0 0 0 rgba(45,212,191,0.55); }
+    70%  { box-shadow: 0 0 0 7px rgba(45,212,191,0); }
+    100% { box-shadow: 0 0 0 0 rgba(45,212,191,0); }
+  }
+  h1 { font-size: 26px; margin: 0 0 4px; letter-spacing: -0.01em; }
+  .sub { color: var(--muted); font-size: 13px; margin: 0 0 28px; }
+
+  /* ---- stat strip ---- */
+  .stat-strip {
+    display: flex;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    margin-bottom: 24px;
+    overflow: hidden;
+  }
+  .stat {
+    flex: 1;
+    padding: 18px 22px;
+    border-right: 1px solid var(--border);
+  }
+  .stat:last-child { border-right: none; }
+  .stat .label {
+    font-size: 10.5px;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--muted);
+    margin-bottom: 8px;
+  }
+  .stat .value {
+    font-size: 26px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+  }
+  .stat.cost .value { color: var(--amber); }
+
+  /* ---- chart grid ---- */
+  .charts {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(340px, 1fr));
+    gap: 16px;
+  }
+  .chart-box {
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 18px 18px 14px;
+    height: 280px;
+    transition: border-color 0.15s;
+  }
+  .chart-box:hover { border-color: var(--border-hover); }
+  .chart-box .title-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 14px;
+  }
+  .chart-box .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+  .chart-box h3 {
+    margin: 0;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--muted);
+    font-weight: 600;
+  }
+  .chart-canvas-wrap { height: 205px; }
+
+  #empty {
+    color: var(--muted);
+    font-size: 14px;
+    border: 1px dashed var(--border);
+    border-radius: 12px;
+    padding: 40px;
+    text-align: center;
+    margin-top: 12px;
+  }
+  #empty b { color: var(--text); }
+</style>
+</head>
+<body>
+
+<div class="topbar">
+  <a class="back" href="index.html">&larr; back to chat</a>
+</div>
+
+<div class="eyebrow"><span class="pulse-dot"></span> <span id="scopeLabel">live — reads directly from gateway.db</span></div>
+<h1>Gateway Analytics</h1>
+<p class="sub" id="scopeSub">Every request your router makes, tracked here.</p>
+
+<div id="empty" style="display:none;"><b>No requests logged yet.</b><br>Send a message from the chat, then refresh this page.</div>
+
+<div id="dashboard" style="display:none;">
+  <div class="stat-strip">
+    <div class="stat"><div class="label">Requests</div><div class="value mono" id="statRequests">—</div></div>
+    <div class="stat cost"><div class="label">Est. cost</div><div class="value mono" id="statCost">—</div></div>
+    <div class="stat"><div class="label">Tokens</div><div class="value mono" id="statTokens">—</div></div>
+    <div class="stat"><div class="label">Avg latency</div><div class="value mono" id="statLatency">—</div></div>
+  </div>
+
+  <div class="charts">
+    <div class="chart-box">
+      <div class="title-row"><span class="dot"></span><h3>Requests by provider</h3></div>
+      <div class="chart-canvas-wrap"><canvas id="providerChart"></canvas></div>
+    </div>
+    <div class="chart-box">
+      <div class="title-row"><span class="dot" style="background:var(--amber)"></span><h3>Cumulative cost ($)</h3></div>
+      <div class="chart-canvas-wrap"><canvas id="costChart"></canvas></div>
+    </div>
+    <div class="chart-box">
+      <div class="title-row"><span class="dot"></span><h3>Avg latency by provider (ms)</h3></div>
+      <div class="chart-canvas-wrap"><canvas id="latencyChart"></canvas></div>
+    </div>
+    <div class="chart-box">
+      <div class="title-row"><span class="dot"></span><h3>Tokens by provider</h3></div>
+      <div class="chart-canvas-wrap"><canvas id="tokensChart"></canvas></div>
+    </div>
+  </div>
+
+  <div class="eyebrow" style="margin-top:32px;"><span class="pulse-dot" style="background:var(--teal); animation:none;"></span> semantic cache</div>
+  <div class="stat-strip" id="cacheStrip">
+    <div class="stat"><div class="label">Hit rate</div><div class="value mono" id="cacheHitRate">—</div></div>
+    <div class="stat"><div class="label">Cached questions</div><div class="value mono" id="cacheEntries">—</div></div>
+    <div class="stat cost"><div class="label">Saved by cache</div><div class="value mono" id="cacheSaved">—</div></div>
+    <div class="stat">
+      <div class="label">Hits vs misses</div>
+      <div style="height:60px; width:120px;"><canvas id="cacheChart"></canvas></div>
+    </div>
+  </div>
+</div>
+
+<script>
+  const API_URL = "http://127.0.0.1:8000";
+  const authToken = localStorage.getItem("gateway_token");
+  function authHeaders() {
+    return authToken ? { "Authorization": "Bearer " + authToken } : {};
+  }
+
+  // Fixed color per provider so it means the same thing on every chart
+  const PROVIDER_COLORS = { gemini: "#2dd4bf", groq: "#8b5cf6" };
+  const FALLBACK_COLORS = ["#f5a623", "#ef4565", "#5b8def"];
+  function colorFor(provider, i) {
+    return PROVIDER_COLORS[provider] || FALLBACK_COLORS[i % FALLBACK_COLORS.length];
+  }
+
+  Chart.defaults.font.family = "-apple-system, 'Segoe UI', Roboto, Arial, sans-serif";
+  Chart.defaults.color = "#6b7684";
+  Chart.defaults.borderColor = "#1f2530";
+
+  async function loadDashboard() {
+    const res = await fetch(API_URL + "/logs?limit=500", { headers: authHeaders() });
+    const data = await res.json();
+    const logs = data.logs || [];
+
+    const scopeLabel = document.getElementById("scopeLabel");
+    const scopeSub = document.getElementById("scopeSub");
+    if (data.scoped_to_user) {
+      scopeLabel.textContent = "live — showing your usage only";
+      scopeSub.textContent = "Every request you've made through the router, tracked here.";
+    } else {
+      scopeLabel.textContent = "live — showing all-time usage across every account";
+      scopeSub.textContent = "Log in to see a dashboard scoped to just your own requests.";
+    }
+
+    if (logs.length === 0) {
+      document.getElementById("empty").style.display = "block";
+      return;
+    }
+    document.getElementById("dashboard").style.display = "block";
+
+    logs.reverse(); // oldest first
+
+    const totalRequests = logs.length;
+    const totalCost = logs.reduce((s, l) => s + l.estimated_cost_usd, 0);
+    const totalTokens = logs.reduce((s, l) => s + l.input_tokens + l.output_tokens, 0);
+    const avgLatency = Math.round(logs.reduce((s, l) => s + l.latency_ms, 0) / totalRequests);
+
+    document.getElementById("statRequests").textContent = totalRequests;
+    document.getElementById("statCost").textContent = "$" + totalCost.toFixed(5);
+    document.getElementById("statTokens").textContent = totalTokens.toLocaleString();
+    document.getElementById("statLatency").textContent = avgLatency + " ms";
+
+    const providers = [...new Set(logs.map(l => l.provider))];
+    const providerColors = providers.map((p, i) => colorFor(p, i));
+    const countByProvider = providers.map(p => logs.filter(l => l.provider === p).length);
+    const avgLatencyByProvider = providers.map(p => {
+      const items = logs.filter(l => l.provider === p);
+      return Math.round(items.reduce((s, l) => s + l.latency_ms, 0) / items.length);
+    });
+    const tokensByProvider = providers.map(p =>
+      logs.filter(l => l.provider === p).reduce((s, l) => s + l.input_tokens + l.output_tokens, 0)
+    );
+
+    new Chart(document.getElementById("providerChart"), {
+      type: "doughnut",
+      data: { labels: providers, datasets: [{ data: countByProvider, backgroundColor: providerColors, borderColor: "#10141b", borderWidth: 3 }] },
+      options: {
+        maintainAspectRatio: false,
+        cutout: "68%",
+        plugins: { legend: { position: "bottom", labels: { boxWidth: 8, boxHeight: 8, padding: 14, font: { size: 11 } } } },
+      },
+    });
+
+    new Chart(document.getElementById("costChart"), {
+      type: "line",
+      data: {
+        labels: logs.map((_, i) => i + 1),
+        datasets: [{
+          data: logs.reduce((arr, l) => { arr.push((arr.length ? arr[arr.length - 1] : 0) + l.estimated_cost_usd); return arr; }, []),
+          borderColor: "#f5a623",
+          backgroundColor: "rgba(245,166,35,0.12)",
+          fill: true, tension: 0.35, pointRadius: 0, borderWidth: 2,
+        }],
+      },
+      options: {
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { x: { display: false }, y: { grid: { color: "#1f2530" }, ticks: { font: { size: 10 } } } },
+      },
+    });
+
+    new Chart(document.getElementById("latencyChart"), {
+      type: "bar",
+      data: { labels: providers, datasets: [{ data: avgLatencyByProvider, backgroundColor: providerColors, borderRadius: 6, maxBarThickness: 46 }] },
+      options: {
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { x: { grid: { display: false } }, y: { grid: { color: "#1f2530" }, ticks: { font: { size: 10 } } } },
+      },
+    });
+
+    new Chart(document.getElementById("tokensChart"), {
+      type: "bar",
+      data: { labels: providers, datasets: [{ data: tokensByProvider, backgroundColor: providerColors, borderRadius: 6, maxBarThickness: 46 }] },
+      options: {
+        maintainAspectRatio: false,
+        plugins: { legend: { display: false } },
+        scales: { x: { grid: { display: false } }, y: { grid: { color: "#1f2530" }, ticks: { font: { size: 10 } } } },
+      },
+    });
+  }
+
+  loadDashboard();
+  loadCacheStats();
+
+  async function loadCacheStats() {
+    const res = await fetch(API_URL + "/cache/stats", { headers: authHeaders() });
+    const stats = await res.json();
+
+    document.getElementById("cacheHitRate").textContent = stats.hit_rate_percent + "%";
+    document.getElementById("cacheEntries").textContent = stats.cached_entries;
+    document.getElementById("cacheSaved").textContent = "$" + stats.total_saved_usd.toFixed(5);
+
+    new Chart(document.getElementById("cacheChart"), {
+      type: "doughnut",
+      data: {
+        labels: ["Hits", "Misses"],
+        datasets: [{
+          data: [stats.cache_hits, stats.cache_misses || 1],
+          backgroundColor: ["#2dd4bf", "#1f2530"],
+          borderColor: "#10141b",
+          borderWidth: 2,
+        }],
+      },
+      options: {
+        maintainAspectRatio: false,
+        cutout: "65%",
+        plugins: { legend: { display: false }, tooltip: { enabled: true } },
+      },
+    });
+  }
+</script>
+
+</body>
+</html>
