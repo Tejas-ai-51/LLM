@@ -55,19 +55,3 @@ This is FastAPI's auto-generated API documentation page — free, no work requir
 Once you see the hello message in your browser, come back and tell me "it worked" — and we'll add the next tiny piece (a real chat endpoint that talks to an actual LLM).
 
 If you get an error at any step, copy-paste the exact error message here instead of trying to fix it yourself — that's faster.
-
-## Email verification setup
-
-Email OTPs are sent through SMTP. To make signup verification send a real email to the address the user enters, add these values to `notepad.env`:
-
-```env
-SMTP_HOST=smtp.yourmailprovider.com
-SMTP_PORT=587
-SMTP_USERNAME=your-account@example.com
-SMTP_PASSWORD=your-app-password
-SMTP_FROM=your-account@example.com
-SMTP_USE_STARTTLS=true
-SMTP_USE_SSL=false
-```
-
-Use an app password or SMTP credential from your mail provider. If these values are missing, the app will now return a clear configuration error instead of pretending the email was sent.

@@ -8,7 +8,6 @@ import secrets
 import smtplib
 import sqlite3
 import time
-import ssl
 from datetime import datetime, timedelta, timezone
 from email.mime.text import MIMEText
 from pathlib import Path
@@ -42,16 +41,15 @@ DB_PATH = Path(__file__).parent / "gateway.db"
 
 # ---------------------------------------------------------------------------
 # Email (for OTP verification). If these aren't set in notepad.env, OTPs are
-# verification emails cannot be delivered.
+# printed to the server console instead of actually emailed — lets you test
+# the flow before wiring up a real mailbox.
 # ---------------------------------------------------------------------------
 SMTP_HOST = os.getenv("SMTP_HOST")
 SMTP_PORT = int(os.getenv("SMTP_PORT", "587"))
-SMTP_USERNAME = os.getenv("SMTP_USERNAME") or os.getenv("SMTP_USER")
+SMTP_USER = os.getenv("SMTP_USER")
 SMTP_PASSWORD = os.getenv("SMTP_PASSWORD")
-SMTP_FROM = os.getenv("SMTP_FROM", SMTP_USERNAME)
-SMTP_USE_SSL = os.getenv("SMTP_USE_SSL", "false").lower() in {"1", "true", "yes"}
-SMTP_USE_STARTTLS = os.getenv("SMTP_USE_STARTTLS", "true").lower() in {"1", "true", "yes"}
-EMAIL_SENDING_ENABLED = bool(SMTP_HOST and SMTP_USERNAME and SMTP_PASSWORD and SMTP_FROM)
+SMTP_FROM = os.getenv("SMTP_FROM", SMTP_USER)
+EMAIL_SENDING_ENABLED = bool(SMTP_HOST and SMTP_USER and SMTP_PASSWORD)
 
 OTP_LENGTH = 6
 OTP_TTL_MINUTES = 10
@@ -292,30 +290,20 @@ def hash_otp(otp: str) -> str:
 
 def send_email(to_email: str, subject: str, body: str):
     if not EMAIL_SENDING_ENABLED:
-        raise RuntimeError(
-            "Email verification is not configured. Set SMTP_HOST, SMTP_USERNAME, SMTP_PASSWORD, and SMTP_FROM in notepad.env."
-        )
+        # Dev fallback: no SMTP configured, so just surface the email in the
+        # server console instead of failing the whole signup flow.
+        print(f"\n[DEV EMAIL — SMTP not configured in notepad.env]\nTo: {to_email}\nSubject: {subject}\n{body}\n")
+        return
 
     msg = MIMEText(body)
     msg["Subject"] = subject
     msg["From"] = SMTP_FROM
     msg["To"] = to_email
 
-    try:
-        if SMTP_USE_SSL:
-            server = smtplib.SMTP_SSL(SMTP_HOST, SMTP_PORT, timeout=20)
-        else:
-            server = smtplib.SMTP(SMTP_HOST, SMTP_PORT, timeout=20)
-
-        with server:
-            server.ehlo()
-            if SMTP_USE_STARTTLS and not SMTP_USE_SSL:
-                server.starttls(context=ssl.create_default_context())
-                server.ehlo()
-            server.login(SMTP_USERNAME, SMTP_PASSWORD)
-            server.sendmail(SMTP_FROM, [to_email], msg.as_string())
-    except Exception as exc:
-        raise RuntimeError(f"Failed to send verification email: {exc}") from exc
+    with smtplib.SMTP(SMTP_HOST, SMTP_PORT) as server:
+        server.starttls()
+        server.login(SMTP_USER, SMTP_PASSWORD)
+        server.sendmail(SMTP_FROM, [to_email], msg.as_string())
 
 
 def create_and_send_otp(email: str, purpose: str) -> Optional[str]:
@@ -342,20 +330,12 @@ def create_and_send_otp(email: str, purpose: str) -> Optional[str]:
     conn.commit()
     conn.close()
 
-    try:
-        send_email(
-            email,
-            "Your Hybrid LLM Gateway verification code",
-            f"Your verification code is {otp}\n\nIt expires in {OTP_TTL_MINUTES} minutes. "
-            f"If you didn't request this, you can ignore this email.",
-        )
-    except Exception as exc:
-        cleanup = sqlite3.connect(DB_PATH)
-        cleanup.execute("DELETE FROM email_otps WHERE email = ? AND purpose = ?", (email, purpose))
-        cleanup.commit()
-        cleanup.close()
-        return str(exc)
-
+    send_email(
+        email,
+        "Your Hybrid LLM Gateway verification code",
+        f"Your verification code is {otp}\n\nIt expires in {OTP_TTL_MINUTES} minutes. "
+        f"If you didn't request this, you can ignore this email.",
+    )
     return None
 
 
@@ -438,7 +418,6 @@ class AuthRequest(BaseModel):
     email: str
     password: str
     username: Optional[str] = None
-
 
 # ---------------------------------------------------------------------------
 # Conversations
@@ -562,7 +541,6 @@ def health_check():
         "status": "ok",
         "gemini_key_loaded": bool(GEMINI_API_KEY),
         "groq_key_loaded": bool(GROQ_API_KEY),
-        "email_sending_configured": EMAIL_SENDING_ENABLED,
     }
 
 
@@ -596,21 +574,20 @@ def register(request: AuthRequest):
 
     pwd_hash, salt = hash_password(request.password)
     conn.execute(
-        "INSERT INTO users (email, username, password_hash, salt, created_at, email_verified) VALUES (?, ?, ?, ?, ?, 0)",
+        "INSERT INTO users (email, username, password_hash, salt, created_at, email_verified) VALUES (?, ?, ?, ?, ?, 1)",
         (email, username, pwd_hash, salt, datetime.now(timezone.utc).isoformat()),
     )
     conn.commit()
+
+    row = conn.execute("SELECT id, username FROM users WHERE email = ?", (email,)).fetchone()
     conn.close()
 
-    otp_error = create_and_send_otp(email, "verify")
-    if otp_error:
-        conn = sqlite3.connect(DB_PATH)
-        conn.execute("DELETE FROM users WHERE email = ?", (email,))
-        conn.commit()
-        conn.close()
-        return {"error": otp_error}
+    if not row:
+        return {"error": "Failed to create account."}
 
-    return {"requires_verification": True, "email": email, "username": username}
+    user_id, username = row
+    token = create_token(user_id, email, username)
+    return {"token": token, "email": email, "username": username}
 
 
 class OtpRequest(BaseModel):
@@ -624,41 +601,12 @@ class ResendOtpRequest(BaseModel):
 
 @app.post("/auth/verify-otp")
 def verify_otp(request: OtpRequest):
-    email = request.email.strip().lower()
-    error = check_otp(email, "verify", request.otp)
-    if error:
-        return {"error": error}
-
-    conn = sqlite3.connect(DB_PATH)
-    conn.execute("UPDATE users SET email_verified = 1 WHERE email = ?", (email,))
-    conn.commit()
-    row = conn.execute("SELECT id, username FROM users WHERE email = ?", (email,)).fetchone()
-    conn.close()
-
-    if not row:
-        return {"error": "Account not found."}
-
-    user_id, username = row
-    token = create_token(user_id, email, username)
-    return {"token": token, "email": email, "username": username}
+    return {"error": "Email verification is disabled in this deployment."}
 
 
 @app.post("/auth/resend-otp")
 def resend_otp(request: ResendOtpRequest):
-    email = request.email.strip().lower()
-    conn = sqlite3.connect(DB_PATH)
-    row = conn.execute("SELECT email_verified FROM users WHERE email = ?", (email,)).fetchone()
-    conn.close()
-
-    if not row:
-        return {"error": "No account found with that email."}
-    if row[0]:
-        return {"error": "This email is already verified. Try logging in."}
-
-    otp_error = create_and_send_otp(email, "verify")
-    if otp_error:
-        return {"error": otp_error}
-    return {"status": "sent"}
+    return {"error": "Email verification is disabled in this deployment."}
 
 
 @app.post("/auth/login")
